@@ -30,6 +30,24 @@ class SettingsStoreTests(unittest.TestCase):
         self.store.set_delete_delay(0)
         self.assertEqual(self.store.get_delete_delay(60), 0)
 
+    def test_group_delay_overrides_global_delay_and_persists(self):
+        self.store.add_group(303, "Runtime group")
+        self.assertEqual(self.store.get_group_delete_delay(303, 300), 300)
+
+        self.store.set_group_delete_delay(303, 0)
+        self.assertEqual(self.store.get_group_delete_delay(303, 300), 0)
+        self.assertEqual(self.store.get_group_delete_delay(101, 300), 300)
+
+        self.store.close()
+        self.store = SettingsStore(Path(self.temp_dir.name) / "settings.sqlite3")
+        self.assertEqual(self.store.get_group_delete_delay(303, 300), 0)
+
+    def test_removing_group_clears_its_delay_override(self):
+        self.store.set_group_delete_delay(101, 60)
+        self.store.remove_group(101, {101})
+
+        self.assertEqual(self.store.get_group_delete_delay(101, 300), 300)
+
 
 if __name__ == "__main__":
     unittest.main()

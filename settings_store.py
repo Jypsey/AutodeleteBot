@@ -13,6 +13,10 @@ class SettingsStore:
         self.connection.execute(
             "CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)"
         )
+        self.connection.execute(
+            "CREATE TABLE IF NOT EXISTS group_settings "
+            "(chat_id INTEGER PRIMARY KEY, delete_delay INTEGER NOT NULL)"
+        )
         self.connection.commit()
 
     def get_delete_delay(self, default):
@@ -30,6 +34,21 @@ class SettingsStore:
                 "INSERT INTO settings (name, value) VALUES ('delete_delay', ?) "
                 "ON CONFLICT(name) DO UPDATE SET value = excluded.value",
                 (str(seconds),),
+            )
+
+    def get_group_delete_delay(self, chat_id, default):
+        row = self.connection.execute(
+            "SELECT delete_delay FROM group_settings WHERE chat_id = ?",
+            (chat_id,),
+        ).fetchone()
+        return int(row[0]) if row else default
+
+    def set_group_delete_delay(self, chat_id, seconds):
+        with self.connection:
+            self.connection.execute(
+                "INSERT INTO group_settings (chat_id, delete_delay) VALUES (?, ?) "
+                "ON CONFLICT(chat_id) DO UPDATE SET delete_delay = excluded.delete_delay",
+                (chat_id, seconds),
             )
 
     def get_group_title(self, chat_id):
@@ -52,6 +71,9 @@ class SettingsStore:
     def remove_group(self, chat_id, env_chat_ids):
         with self.connection:
             self.connection.execute("DELETE FROM groups WHERE chat_id = ?", (chat_id,))
+            self.connection.execute(
+                "DELETE FROM group_settings WHERE chat_id = ?", (chat_id,)
+            )
             if chat_id in env_chat_ids:
                 self.connection.execute(
                     "INSERT OR IGNORE INTO disabled_groups (chat_id) VALUES (?)",

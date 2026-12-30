@@ -115,6 +115,9 @@ class AdminController:
         return [
             [
                 Button.inline("Remove group", f"group:remove:{chat_id}".encode()),
+                Button.inline("Change time", f"group:time:{chat_id}".encode()),
+            ],
+            [
                 Button.inline(
                     "Delete all messages", f"group:delete:{chat_id}".encode()
                 ),
@@ -148,10 +151,20 @@ class AdminController:
             return
 
         pending_action = self.pending_inputs.pop(event.sender_id, None)
-        if pending_action == "add_group":
+        if pending_action == "add_group_id":
             await self.add_group_from_message(event, text)
-        elif pending_action == "set_time":
+        elif pending_action == "set_global_time":
             await self.set_time_from_message(event, text)
+        elif isinstance(pending_action, tuple):
+            action = pending_action[0]
+            if action == "add_group_delay":
+                await self.finish_adding_group(
+                    event, text, pending_action[1], pending_action[2]
+                )
+            elif action == "set_group_delay":
+                await self.set_group_delay_from_message(
+                    event, text, pending_action[1]
+                )
 
     async def add_group_from_message(self, event, text):
         try:
@@ -168,10 +181,14 @@ class AdminController:
                 raise ValueError("That ID does not resolve to a group.")
             chat_id = utils.get_peer_id(entity)
             title = getattr(entity, "title", str(chat_id))
-            self.store.add_group(chat_id, title)
             await event.respond(
-                f"Added {title} ({chat_id}) to monitored groups.",
-                buttons=self.settings_buttons(),
+                f"Send the deletion delay for {title} ({chat_id}), such as "
+                "0s, 5m, or 1h. Send /cancel to stop."
+            )
+            self.pending_inputs[event.sender_id] = (
+                "add_group_delay",
+                chat_id,
+                title,
             )
         except (TypeError, ValueError) as exc:
             await event.respond(
@@ -183,13 +200,53 @@ class AdminController:
                 f"Could not access that group: {exc}\nMake sure the user account has joined it."
             )
 
+    async def finish_adding_group(self, event, text, chat_id, title):
+        delay = time_formatter(text)
+        if delay is None:
+            self.pending_inputs[event.sender_id] = (
+                "add_group_delay",
+                chat_id,
+                title,
+            )
+            await event.respond(
+                "Invalid time. Send a non-negative duration such as 0s, 5m, "
+                "or 1h, or /cancel."
+            )
+            return
+
+        self.store.add_group(chat_id, title)
+        self.store.set_group_delete_delay(chat_id, delay)
+        await event.respond(
+            f"Added {title} ({chat_id}). New messages will be deleted after "
+            f"{self.format_duration(delay)}.",
+            buttons=self.settings_buttons(),
+        )
+
+    async def set_group_delay_from_message(self, event, text, chat_id):
+        delay = time_formatter(text)
+        if delay is None:
+            self.pending_inputs[event.sender_id] = ("set_group_delay", chat_id)
+            await event.respond(
+                "Invalid time. Send a non-negative duration such as 0s, 5m, "
+                "or 1h, or /cancel."
+            )
+            return
+
+        self.store.set_group_delete_delay(chat_id, delay)
+        title = await self.group_title(chat_id)
+        await event.respond(
+            f"{title} will now delete new messages after "
+            f"{self.format_duration(delay)}.",
+            buttons=await self.connected_group_buttons(),
+        )
+
     async def set_time_from_message(self, event, text):
         delay = time_formatter(text)
         if delay is None:
             await event.respond(
                 "Invalid time. Send a non-negative duration such as 0s, 5m, or 1h, or /cancel."
             )
-            self.pending_inputs[event.sender_id] = "set_time"
+            self.pending_inputs[event.sender_id] = "set_global_time"
             return
 
         self.store.set_delete_delay(delay)
@@ -200,7 +257,9 @@ class AdminController:
         )
 
     async def on_group_message(self, event):
-        delay = self.delete_delay
+        delay = self.store.get_group_delete_delay(
+            event.chat_id, self.delete_delay
+        )
         if delay:
             await asyncio.sleep(delay)
         try:
@@ -230,7 +289,7 @@ class AdminController:
             self.pending_inputs.pop(event.sender_id, None)
             await event.edit("Settings", buttons=self.settings_buttons())
         elif data == "group:add":
-            self.pending_inputs[event.sender_id] = "add_group"
+            self.pending_inputs[event.sender_id] = "add_group_id"
             await event.edit(
                 "Send the numeric group ID. The user account must already be "
                 "a member. Send /cancel to stop.",
@@ -247,8 +306,10 @@ class AdminController:
                 await event.answer("That group is no longer connected.", alert=True)
                 return
             title = await self.group_title(chat_id)
+            delay = self.store.get_group_delete_delay(chat_id, self.delete_delay)
             await event.edit(
-                f"{title} ({chat_id})",
+                f"{title} ({chat_id})\n"
+                f"New-message deletion delay: {self.format_duration(delay)}",
                 buttons=self.group_buttons(chat_id),
             )
         elif data.startswith("group:remove:"):
@@ -307,11 +368,21 @@ class AdminController:
                 alert=True,
             )
         elif data == "time:set":
-            self.pending_inputs[event.sender_id] = "set_time"
+            self.pending_inputs[event.sender_id] = "set_global_time"
             await event.edit(
                 "Send the deletion delay for new messages (for example "
                 "0s, 5m, or 1h). Send /cancel to stop.",
                 buttons=[[Button.inline("Cancel", b"main:settings")]],
+            )
+        elif data.startswith("group:time:"):
+            chat_id = int(data.rsplit(":", 1)[1])
+            if chat_id not in self.monitored_chat_ids():
+                await event.answer("That group is no longer connected.", alert=True)
+                return
+            self.pending_inputs[event.sender_id] = ("set_group_delay", chat_id)
+            await event.edit(
+                "Send the new deletion delay for this group, such as "
+                "0s, 5m, or 1h. Send /cancel to stop."
             )
 
     async def group_title(self, chat_id):
@@ -327,7 +398,9 @@ class AdminController:
         deleted = 0
         batch = []
         try:
-            async for message in self.user_client.iter_messages(entity):
+            async for message in self.user_client.iter_messages(
+                entity, limit=None
+            ):
                 batch.append(message.id)
                 if len(batch) == 100:
                     await self.user_client.delete_messages(entity, batch, revoke=True)

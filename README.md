@@ -17,11 +17,13 @@ Developed by @xditya.
 - `WORK_CHAT_IDS` -> space- or comma-separated IDs of chats the user account should monitor
 
 The admin bot provides Settings for adding groups, listing/removing connected groups,
-setting the deletion delay, and requesting deletion of all available messages in a
-group. Bulk deletion requires a confirmation and depends on the user account's
-permissions in that group. Runtime group changes and the selected delay are saved in
-`autodelete.sqlite3`; groups removed from `WORK_CHAT_IDS` stay disabled until added
-again through the admin bot.
+setting the default deletion delay, and requesting deletion of all available
+messages in a group. Adding a group prompts for its own deletion delay; the group
+settings also let admins change that delay later. Groups from `WORK_CHAT_IDS` use
+the default delay until a per-group delay is set. Bulk deletion requires a
+confirmation and depends on the user account's permissions in that group. Runtime
+group changes and delays are saved in `autodelete.sqlite3`; groups removed from
+`WORK_CHAT_IDS` stay disabled until added again through the admin bot.
 
 # Deploy
 Add the repository and all required variables to your hosting service.
